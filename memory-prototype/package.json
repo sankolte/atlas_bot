@@ -1,0 +1,16 @@
+{
+  "name": "atlas-memory-prototype",
+  "version": "1.0.0",
+  "description": "Isolated Agentic Memory system prototype for Atlas AI using Google GenAI SDK",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/unit.test.js",
+    "demo": "node tests/live.demo.js",
+    "cli": "node src/cli/chat.cli.js"
+  },
+  "dependencies": {
+    "@google/genai": "latest",
+    "dotenv": "^16.4.7"
+  }
+}
