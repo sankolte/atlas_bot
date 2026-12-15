@@ -1,21 +1,48 @@
 import prisma from '../db/prisma.js';
+import { CACHE_KEYS, CACHE_TTL, cacheGetJson, cacheSetJson, cacheDel } from '../cache/redis.js';
 
 /**
- * Fetch preference by Telegram ID
+ * Fetch userId + preference by Telegram ID (Redis cache-aside with TTL)
  * @param {string|number} telegramId
+ * @returns {Promise<{ userId: string, telegramId: string, preference: Object|null } | null>}
  */
-export async function getPreference(telegramId) {
+export async function getUserWithPreference(telegramId) {
   const strId = String(telegramId);
+  const cacheKey = CACHE_KEYS.userPref(strId);
+
+  const cached = await cacheGetJson(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const user = await prisma.user.findUnique({
     where: { telegramId: strId },
     include: { preference: true },
   });
 
-  return user ? user.preference : null;
+  if (!user) return null;
+
+  const record = {
+    userId: user.id,
+    telegramId: user.telegramId,
+    preference: user.preference,
+  };
+
+  await cacheSetJson(cacheKey, record, CACHE_TTL.PREF);
+  return record;
 }
 
 /**
- * Upsert user and user preference
+ * Fetch preference by Telegram ID (backed by Redis cache-aside)
+ * @param {string|number} telegramId
+ */
+export async function getPreference(telegramId) {
+  const record = await getUserWithPreference(telegramId);
+  return record ? record.preference : null;
+}
+
+/**
+ * Upsert user and user preference, invalidating cached preference immediately
  * @param {string|number} telegramId
  * @param {Object} data
  */
@@ -55,10 +82,14 @@ export async function upsertPreference(telegramId, data) {
     },
   });
 
+  // Invalidate cache so updated preferences take effect immediately
+  await cacheDel(CACHE_KEYS.userPref(strId));
+
   return preference;
 }
 
 export default {
+  getUserWithPreference,
   getPreference,
   upsertPreference,
 };

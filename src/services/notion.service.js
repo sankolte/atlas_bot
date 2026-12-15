@@ -1,5 +1,6 @@
 import { Client } from '@notionhq/client';
 import prisma from '../db/prisma.js';
+import { CACHE_KEYS, cacheDel } from '../cache/redis.js';
 
 /**
  * Save user's Notion Integration Token & Database ID (with auto discovery)
@@ -50,6 +51,8 @@ export async function saveNotionConfig(telegramId, notionApiKey, notionDatabaseI
       notionDatabaseId: targetDbId,
     },
   });
+
+  await cacheDel(CACHE_KEYS.userPref(strId));
 
   return { databaseId: targetDbId };
 }

@@ -1,7 +1,7 @@
 import { Telegraf, Scenes, session, Markup } from 'telegraf';
 import config from '../config/env.js';
 import { onboardingScene, ONBOARDING_SCENE_ID } from './scenes/onboarding.scene.js';
-import { getPreference } from '../services/preference.service.js';
+import { getPreference, getUserWithPreference } from '../services/preference.service.js';
 import { handleChatMessage } from '../controllers/chat.controller.js';
 import { generatePersonalizedBriefing } from '../services/ai.service.js';
 import { saveMessage } from '../services/message.service.js';
@@ -94,7 +94,8 @@ bot.hears('📰 Latest Briefing', async (ctx) => {
 async function handleOnDemandBriefing(ctx) {
   try {
     await ctx.sendChatAction('typing').catch(() => {});
-    const pref = await getPreference(ctx.from.id);
+    const record = await getUserWithPreference(ctx.from.id);
+    const pref = record?.preference;
 
     if (!pref || !pref.onboardingComplete) {
       return ctx.scene.enter(ONBOARDING_SCENE_ID);
@@ -110,7 +111,7 @@ async function handleOnDemandBriefing(ctx) {
       await ctx.reply(stripHtml(sanitizedBriefing), getMainMenuKeyboard());
     });
 
-    await saveMessage(ctx.from.id, 'assistant', briefingText);
+    await saveMessage(ctx.from.id, 'assistant', briefingText, record.userId);
   } catch (err) {
     console.error('[Bot] Error handling briefing:', err);
     await ctx.reply('⚠️ Unable to generate briefing right now. Please try again.');
@@ -396,7 +397,7 @@ bot.hears('❓ Help', async (ctx) => {
   );
 });
 
-// Onboarding check middleware for incoming text
+// Onboarding check middleware for incoming text (reuses Redis-cached user+preference via ctx.state)
 bot.use(async (ctx, next) => {
   if (ctx.from && ctx.chat) {
     if (ctx.scene && ctx.scene.current) {
@@ -404,11 +405,14 @@ bot.use(async (ctx, next) => {
     }
 
     try {
-      const pref = await getPreference(ctx.from.id);
+      const record = await getUserWithPreference(ctx.from.id);
+      const pref = record?.preference;
       if (!pref || !pref.onboardingComplete) {
         console.log(`[User ${ctx.from.id} needs onboarding, entering scene...]`);
         return ctx.scene.enter(ONBOARDING_SCENE_ID);
       }
+      ctx.state.userId = record.userId;
+      ctx.state.preference = pref;
     } catch (err) {
       console.error('[Error checking preference]:', err);
     }

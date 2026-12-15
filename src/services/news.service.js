@@ -1,9 +1,10 @@
 import axios from 'axios';
 import config from '../config/env.js';
 import prisma from '../db/prisma.js';
+import { CACHE_KEYS, CACHE_TTL, cacheGetJson, cacheSetJson, cacheDel } from '../cache/redis.js';
 
 /**
- * Fetch latest financial news from Marketaux API and insert deduped items into DB
+ * Fetch latest financial news from Marketaux API and batch-insert deduped items into DB
  */
 export async function fetchLatestNews() {
   const apiKey = config.newsApiKey;
@@ -26,43 +27,48 @@ export async function fetchLatestNews() {
     });
 
     const articles = response.data?.data || [];
-    let insertedCount = 0;
+    const seenUrls = new Set();
+    const records = [];
 
     for (const article of articles) {
       const url = article.url;
-      if (!url) continue;
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
 
-      // Check if already exists in DB by sourceUrl
-      const existing = await prisma.newsItem.findUnique({
-        where: { sourceUrl: url },
+      const companyName =
+        article.entities && article.entities.length > 0
+          ? article.entities[0].name
+          : null;
+
+      const categoryName =
+        article.categories && article.categories.length > 0
+          ? String(article.categories[0])
+          : article.entities && article.entities.length > 0 && article.entities[0].industry
+          ? article.entities[0].industry
+          : 'Finance';
+
+      records.push({
+        title: article.title || 'Untitled Financial News',
+        summary: article.description || article.snippet || article.title || '',
+        company: companyName,
+        category: categoryName,
+        sourceUrl: url,
+        feedUrl: null, // Global Marketaux news
+        publishedAt: article.published_at ? new Date(article.published_at) : new Date(),
       });
+    }
 
-      if (!existing) {
-        const companyName =
-          article.entities && article.entities.length > 0
-            ? article.entities[0].name
-            : null;
+    let insertedCount = 0;
+    if (records.length > 0) {
+      const result = await prisma.newsItem.createMany({
+        data: records,
+        skipDuplicates: true,
+      });
+      insertedCount = result.count;
+    }
 
-        const categoryName =
-          article.categories && article.categories.length > 0
-            ? String(article.categories[0])
-            : article.entities && article.entities.length > 0 && article.entities[0].industry
-            ? article.entities[0].industry
-            : 'Finance';
-
-        await prisma.newsItem.create({
-          data: {
-            title: article.title || 'Untitled Financial News',
-            summary: article.description || article.snippet || article.title || '',
-            company: companyName,
-            category: categoryName,
-            sourceUrl: url,
-            publishedAt: article.published_at ? new Date(article.published_at) : new Date(),
-          },
-        });
-
-        insertedCount++;
-      }
+    if (insertedCount > 0) {
+      await cacheDel(CACHE_KEYS.globalNews(3, 15));
     }
 
     console.log(`[NewsService] Ingestion complete. Total fetched: ${articles.length}, Newly inserted: ${insertedCount}`);
@@ -74,26 +80,81 @@ export async function fetchLatestNews() {
 }
 
 /**
- * Get recent news items for prompt context (e.g. last 3 days)
+ * Prune NewsItem rows older than retentionDays to prevent unbounded table growth
+ * @param {number} [retentionDays]
  */
-export async function getRecentNews(days = 3, limit = 15) {
+export async function pruneOldNews(retentionDays = config.newsRetentionDays) {
+  const days = Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 14;
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+
+  try {
+    const result = await prisma.newsItem.deleteMany({
+      where: {
+        publishedAt: { lt: cutoff },
+      },
+    });
+    if (result.count > 0) {
+      console.log(`[NewsService] Pruned ${result.count} news items older than ${days} days.`);
+    }
+    return result.count;
+  } catch (error) {
+    console.error('[NewsService] Error pruning old news:', error.message);
+    return 0;
+  }
+}
+
+/**
+ * Get recent news items for prompt context (global news + user's subscribed RSS feeds only).
+ * Global-only queries are cached in Redis with TTL.
+ * @param {number} [days=3]
+ * @param {number} [limit=15]
+ * @param {string[]|null} [userFeedUrls=null]
+ */
+export async function getRecentNews(days = 3, limit = 15, userFeedUrls = null) {
+  const hasCustomFeeds = Array.isArray(userFeedUrls) && userFeedUrls.length > 0;
+
+  if (!hasCustomFeeds) {
+    const cacheKey = CACHE_KEYS.globalNews(days, limit);
+    const cached = await cacheGetJson(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - days);
+
+    const items = await prisma.newsItem.findMany({
+      where: {
+        publishedAt: { gte: cutoff },
+        feedUrl: null,
+      },
+      orderBy: { publishedAt: 'desc' },
+      take: limit,
+    });
+
+    await cacheSetJson(cacheKey, items, CACHE_TTL.GLOBAL_NEWS);
+    return items;
+  }
+
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - days);
 
   return await prisma.newsItem.findMany({
     where: {
-      publishedAt: {
-        gte: cutoff,
-      },
+      publishedAt: { gte: cutoff },
+      OR: [
+        { feedUrl: null },
+        { feedUrl: { in: userFeedUrls } },
+      ],
     },
-    orderBy: {
-      publishedAt: 'desc',
-    },
+    orderBy: { publishedAt: 'desc' },
     take: limit,
   });
 }
 
 export default {
   fetchLatestNews,
+  pruneOldNews,
   getRecentNews,
 };

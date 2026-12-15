@@ -29,6 +29,8 @@ model Preference {
   notionApiKey         String?   // User's Notion Integration Secret
   notionDatabaseId     String?   // User's Notion Database ID
   onboardingComplete   Boolean   @default(false)
+
+  @@index([onboardingComplete, briefingTime])
 }
 
 model UserFeed {
@@ -49,6 +51,8 @@ model Message {
   role      String   // "user" | "assistant"
   content   String
   createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }
 
 model NewsItem {
@@ -58,6 +62,10 @@ model NewsItem {
   company     String?
   category    String?
   sourceUrl   String   @unique
+  feedUrl     String?  // null = global Marketaux news; non-null = specific RSS feed URL
   publishedAt DateTime
   createdAt   DateTime @default(now())
+
+  @@index([publishedAt])
+  @@index([feedUrl, publishedAt])
 }

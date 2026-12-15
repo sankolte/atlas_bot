@@ -15,20 +15,27 @@ export async function handleChatMessage(ctx) {
   // Ignore commands like /start or /help here
   if (userMessage.startsWith('/')) return;
 
-  const userId = ctx.from.id;
+  const telegramId = ctx.from.id;
+  const userId = ctx.state?.userId || null;
+  const preference = ctx.state?.preference || null;
 
   try {
     // Show typing status in Telegram while AI processes response
     await ctx.sendChatAction('typing').catch(() => {});
 
-    // Save incoming user message turn to database
-    await saveMessage(userId, 'user', userMessage);
+    // Save incoming user message turn to database (reusing userId to skip user.upsert)
+    const savedUserMsg = await saveMessage(telegramId, 'user', userMessage, userId);
+    const resolvedUserId = userId || savedUserMsg?.userId || null;
 
-    // Generate AI response with context
-    const aiResponse = await getChatResponse(userId, userMessage);
+    // Generate AI response with cached context (excluding just-saved user message to avoid duplication)
+    const aiResponse = await getChatResponse(telegramId, userMessage, {
+      userId: resolvedUserId,
+      preference,
+      excludeMessageId: savedUserMsg?.id || null,
+    });
 
     // Save assistant reply turn to database
-    await saveMessage(userId, 'assistant', aiResponse);
+    await saveMessage(telegramId, 'assistant', aiResponse, resolvedUserId);
 
     // Reply to user on Telegram with HTML parsing and persistent menu bar
     const sanitizedResponse = sanitizeTelegramHtml(aiResponse);

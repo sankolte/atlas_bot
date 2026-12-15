@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { fetchLatestNews } from '../services/news.service.js';
+import { fetchLatestNews, pruneOldNews } from '../services/news.service.js';
 import { fetchAllUserFeeds } from '../services/rss.service.js';
 
 /**
@@ -13,7 +13,8 @@ export function initNewsFetchJob() {
     try {
       const result = await fetchLatestNews();
       const rssInserted = await fetchAllUserFeeds();
-      console.log(`[Cron Job] Completed hourly fetch. Marketaux: ${result.inserted}, RSS: ${rssInserted} items.`);
+      const pruned = await pruneOldNews();
+      console.log(`[Cron Job] Completed hourly fetch. Marketaux: ${result.inserted}, RSS: ${rssInserted}, Pruned: ${pruned}.`);
     } catch (err) {
       console.error('[Cron Job] Error during news fetch job:', err);
     }

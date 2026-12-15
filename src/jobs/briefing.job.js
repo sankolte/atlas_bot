@@ -78,8 +78,8 @@ export async function sendScheduledBriefings() {
             await bot.telegram.sendMessage(pref.user.telegramId, stripHtml(sanitizedBriefing));
           });
 
-        // Save assistant briefing to message history database
-        await saveMessage(pref.user.telegramId, 'assistant', briefingContent);
+        // Save assistant briefing to message history database (reusing pref.userId)
+        await saveMessage(pref.user.telegramId, 'assistant', briefingContent, pref.userId);
         console.log(`[Briefing Job] ✅ Successfully delivered briefing to user: ${pref.user.telegramId}`);
       } catch (err) {
         console.error(`[Briefing Job] ❌ Error delivering briefing to user ${pref.user.telegramId}:`, err);

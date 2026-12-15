@@ -1,40 +1,45 @@
 import Parser from 'rss-parser';
 import prisma from '../db/prisma.js';
+import { CACHE_KEYS, CACHE_TTL, cacheGetJson, cacheSetJson, cacheDel } from '../cache/redis.js';
 
-const parser = new Parser();
+const parser = new Parser({ timeout: 10000 });
 
 /**
- * Fetch and ingest articles from a single RSS feed URL
+ * Fetch and batch-ingest articles from a single RSS feed URL (tagged by feedUrl for user isolation)
  * @param {string} feedUrl
  */
 export async function fetchRssFeed(feedUrl) {
   try {
     const feed = await parser.parseURL(feedUrl);
-    let insertedCount = 0;
+    const items = feed.items || [];
+    const seenUrls = new Set();
+    const records = [];
 
-    for (const item of feed.items || []) {
+    for (const item of items) {
       const url = item.link || item.guid;
-      if (!url) continue;
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
 
-      const existing = await prisma.newsItem.findUnique({
-        where: { sourceUrl: url },
+      records.push({
+        title: item.title || 'RSS Financial News',
+        summary: item.contentSnippet || item.content || item.title || '',
+        category: feed.title || 'RSS Feed',
+        sourceUrl: url,
+        feedUrl,
+        publishedAt: item.isoDate ? new Date(item.isoDate) : new Date(),
       });
-
-      if (!existing) {
-        await prisma.newsItem.create({
-          data: {
-            title: item.title || 'RSS Financial News',
-            summary: item.contentSnippet || item.content || item.title || '',
-            category: feed.title || 'RSS Feed',
-            sourceUrl: url,
-            publishedAt: item.isoDate ? new Date(item.isoDate) : new Date(),
-          },
-        });
-        insertedCount++;
-      }
     }
 
-    return { title: feed.title, inserted: insertedCount, total: feed.items.length };
+    let insertedCount = 0;
+    if (records.length > 0) {
+      const result = await prisma.newsItem.createMany({
+        data: records,
+        skipDuplicates: true,
+      });
+      insertedCount = result.count;
+    }
+
+    return { title: feed.title, inserted: insertedCount, total: items.length };
   } catch (error) {
     console.error(`[RssService] Error fetching feed ${feedUrl}:`, error.message);
     throw error;
@@ -42,7 +47,7 @@ export async function fetchRssFeed(feedUrl) {
 }
 
 /**
- * Add a custom RSS feed for a user
+ * Add a custom RSS feed for a user and invalidate cached feed list
  * @param {string|number} telegramId
  * @param {string} feedUrl
  */
@@ -51,11 +56,12 @@ export async function addUserFeed(telegramId, feedUrl) {
 
   const user = await prisma.user.findUnique({
     where: { telegramId: strId },
+    select: { id: true },
   });
 
   if (!user) throw new Error('User not found');
 
-  // Verify feed works
+  // Verify feed works and ingest initial articles
   const feedData = await fetchRssFeed(feedUrl);
 
   const feedRecord = await prisma.userFeed.upsert({
@@ -73,7 +79,32 @@ export async function addUserFeed(telegramId, feedUrl) {
     },
   });
 
+  await cacheDel(CACHE_KEYS.userFeeds(user.id));
+
   return { feed: feedRecord, insertedArticles: feedData.inserted };
+}
+
+/**
+ * Get cached list of subscribed RSS feed URLs for a userId
+ * @param {string} userId
+ * @returns {Promise<string[]>}
+ */
+export async function getUserFeedUrls(userId) {
+  if (!userId) return [];
+  const cacheKey = CACHE_KEYS.userFeeds(userId);
+  const cached = await cacheGetJson(cacheKey);
+  if (Array.isArray(cached)) {
+    return cached;
+  }
+
+  const feeds = await prisma.userFeed.findMany({
+    where: { userId },
+    select: { feedUrl: true },
+  });
+
+  const urls = feeds.map((f) => f.feedUrl);
+  await cacheSetJson(cacheKey, urls, CACHE_TTL.USER_FEEDS);
+  return urls;
 }
 
 /**
@@ -91,7 +122,7 @@ export async function getUserFeeds(telegramId) {
 }
 
 /**
- * Remove a custom RSS feed for a user
+ * Remove a custom RSS feed for a user and invalidate cached feed list
  * @param {string|number} telegramId
  * @param {string} feedId
  */
@@ -99,6 +130,7 @@ export async function removeUserFeed(telegramId, feedId) {
   const strId = String(telegramId);
   const user = await prisma.user.findUnique({
     where: { telegramId: strId },
+    select: { id: true },
   });
 
   if (!user) return false;
@@ -110,15 +142,19 @@ export async function removeUserFeed(telegramId, feedId) {
     },
   });
 
+  await cacheDel(CACHE_KEYS.userFeeds(user.id));
   return true;
 }
 
 /**
- * Ingest all user-added custom RSS feeds across the system
+ * Ingest all unique user-added custom RSS feeds across the system (deduplicated by feedUrl)
  */
 export async function fetchAllUserFeeds() {
-  const feeds = await prisma.userFeed.findMany();
-  console.log(`[RssService] Ingesting ${feeds.length} custom user RSS feeds...`);
+  const feeds = await prisma.userFeed.findMany({
+    distinct: ['feedUrl'],
+    select: { feedUrl: true },
+  });
+  console.log(`[RssService] Ingesting ${feeds.length} unique custom user RSS feeds...`);
 
   let totalInserted = 0;
   for (const feed of feeds) {
@@ -136,6 +172,7 @@ export async function fetchAllUserFeeds() {
 export default {
   fetchRssFeed,
   addUserFeed,
+  getUserFeedUrls,
   getUserFeeds,
   removeUserFeed,
   fetchAllUserFeeds,

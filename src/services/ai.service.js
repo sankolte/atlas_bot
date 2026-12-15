@@ -1,8 +1,9 @@
 import OpenAI from 'openai';
 import config from '../config/env.js';
-import { getPreference } from './preference.service.js';
+import { getUserWithPreference } from './preference.service.js';
 import { getRecentMessages } from './message.service.js';
 import { getRecentNews } from './news.service.js';
+import { getUserFeedUrls } from './rss.service.js';
 
 let openaiClient = null;
 
@@ -53,14 +54,35 @@ FORMATTING & RESPONSE RULES (TELEGRAM HTML MODE):
  * Full AI chat pipeline execution
  * @param {string|number} telegramId
  * @param {string} userMessage
+ * @param {Object} [context]
+ * @param {string|null} [context.userId]
+ * @param {Object|null} [context.preference]
+ * @param {string|null} [context.excludeMessageId]
  */
-export async function getChatResponse(telegramId, userMessage) {
+export async function getChatResponse(telegramId, userMessage, context = {}) {
   try {
     const openai = getOpenAIClient();
 
-    const preference = await getPreference(telegramId);
-    const history = await getRecentMessages(telegramId, 20);
-    const recentNews = await getRecentNews(3, 15);
+    let preference = context.preference || null;
+    let resolvedUserId = context.userId || preference?.userId || null;
+
+    if (!preference || !resolvedUserId) {
+      const record = await getUserWithPreference(telegramId);
+      if (record) {
+        resolvedUserId = resolvedUserId || record.userId;
+        preference = preference || record.preference;
+      }
+    }
+
+    // Parallelize independent reads (chat history + user's subscribed RSS feed URLs)
+    const [history, userFeedUrls] = await Promise.all([
+      getRecentMessages(telegramId, 20, resolvedUserId, {
+        excludeMessageId: context.excludeMessageId || null,
+      }),
+      resolvedUserId ? getUserFeedUrls(resolvedUserId) : Promise.resolve([]),
+    ]);
+
+    const recentNews = await getRecentNews(3, 15, userFeedUrls);
 
     const systemPrompt = buildSystemPrompt(preference, recentNews);
 
@@ -98,7 +120,8 @@ export async function getChatResponse(telegramId, userMessage) {
 export async function generatePersonalizedBriefing(preference) {
   try {
     const openai = getOpenAIClient();
-    const recentNews = await getRecentNews(3, 15);
+    const userFeedUrls = preference?.userId ? await getUserFeedUrls(preference.userId) : [];
+    const recentNews = await getRecentNews(3, 15, userFeedUrls);
 
     const systemPrompt = buildSystemPrompt(preference, recentNews);
 
