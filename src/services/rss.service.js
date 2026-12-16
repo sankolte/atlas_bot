@@ -1,6 +1,8 @@
 import Parser from 'rss-parser';
+import config from '../config/env.js';
 import prisma from '../db/prisma.js';
 import { CACHE_KEYS, CACHE_TTL, cacheGetJson, cacheSetJson, cacheDel } from '../cache/redis.js';
+import { runWithConcurrency } from '../utils/concurrency.utils.js';
 
 const parser = new Parser({ timeout: 10000 });
 
@@ -147,24 +149,24 @@ export async function removeUserFeed(telegramId, feedId) {
 }
 
 /**
- * Ingest all unique user-added custom RSS feeds across the system (deduplicated by feedUrl)
+ * Ingest all unique user-added custom RSS feeds across the system using a bounded concurrency pool
  */
 export async function fetchAllUserFeeds() {
   const feeds = await prisma.userFeed.findMany({
     distinct: ['feedUrl'],
     select: { feedUrl: true },
   });
-  console.log(`[RssService] Ingesting ${feeds.length} unique custom user RSS feeds...`);
+  console.log(`[RssService] Ingesting ${feeds.length} unique custom user RSS feeds (concurrency=${config.rssConcurrency})...`);
 
   let totalInserted = 0;
-  for (const feed of feeds) {
+  await runWithConcurrency(feeds, config.rssConcurrency, async (feed) => {
     try {
       const res = await fetchRssFeed(feed.feedUrl);
       totalInserted += res.inserted;
     } catch (e) {
       console.warn(`[RssService] Failed feed ${feed.feedUrl}:`, e.message);
     }
-  }
+  });
 
   return totalInserted;
 }

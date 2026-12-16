@@ -6,12 +6,24 @@ import initBriefingJob from './jobs/briefing.job.js';
 import prisma from './db/prisma.js';
 import { closeRedis } from './cache/redis.js';
 
+const WEBHOOK_PATH = '/telegram-webhook';
+const isWebhookMode = Boolean(config.webhookDomain);
+
 const app = express();
 app.use(express.json());
 
 app.get('/health', (req, res) => {
   res.status(200).send('ok');
 });
+
+// Mount Telegram Webhook endpoint when running on Render / production domain
+if (isWebhookMode) {
+  app.use(
+    bot.webhookCallback(WEBHOOK_PATH, {
+      secretToken: config.webhookSecret || undefined,
+    })
+  );
+}
 
 const PORT = config.port || 3000;
 let newsTask = null;
@@ -25,8 +37,16 @@ const server = app.listen(PORT, async () => {
   briefingTask = initBriefingJob();
 
   try {
-    await bot.launch();
-    console.log('Atlas Telegram bot launched successfully (polling mode)');
+    if (isWebhookMode) {
+      const webhookUrl = `${config.webhookDomain}${WEBHOOK_PATH}`;
+      await bot.telegram.setWebhook(webhookUrl, {
+        secret_token: config.webhookSecret || undefined,
+      });
+      console.log(`Atlas Telegram bot launched successfully (webhook mode: ${webhookUrl})`);
+    } else {
+      await bot.launch();
+      console.log('Atlas Telegram bot launched successfully (polling mode)');
+    }
   } catch (err) {
     console.error('Failed to launch Telegram bot:', err);
   }
@@ -38,7 +58,9 @@ async function shutdown(signal) {
   try {
     newsTask?.stop();
     briefingTask?.stop();
-    bot.stop(signal);
+    if (!isWebhookMode) {
+      bot.stop(signal);
+    }
   } catch (err) {
     console.warn('[Server] Bot/cron stop warning:', err.message);
   }

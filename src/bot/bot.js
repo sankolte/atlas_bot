@@ -8,6 +8,7 @@ import { saveMessage } from '../services/message.service.js';
 import { saveNotionConfig, pushBriefingToNotion } from '../services/notion.service.js';
 import { addUserFeed, getUserFeeds, removeUserFeed } from '../services/rss.service.js';
 import { sanitizeTelegramHtml, stripHtml } from '../utils/html.utils.js';
+import { createTelegrafRedisSessionStore } from '../cache/redis.js';
 
 if (!config.botToken) {
   throw new Error('BOT_TOKEN is missing in environment variables');
@@ -17,7 +18,7 @@ export const bot = new Telegraf(config.botToken);
 
 const stage = new Scenes.Stage([onboardingScene]);
 
-bot.use(session());
+bot.use(session({ store: createTelegrafRedisSessionStore() }));
 bot.use(stage.middleware());
 
 bot.catch((err, ctx) => {
