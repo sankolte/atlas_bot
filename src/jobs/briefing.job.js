@@ -4,15 +4,39 @@ import prisma from '../db/prisma.js';
 import bot from '../bot/bot.js';
 import { generatePersonalizedBriefing } from '../services/ai.service.js';
 import { saveMessage } from '../services/message.service.js';
-import { sanitizeTelegramHtml, stripHtml } from '../utils/html.utils.js';
+import { sendTelegramHtmlChunked } from '../utils/telegram.utils.js';
 import { runWithConcurrency } from '../utils/concurrency.utils.js';
 import {
   CACHE_KEYS,
   CACHE_TTL,
   acquireLock,
   releaseLock,
+  cacheSetJson,
   cacheDel,
 } from '../cache/redis.js';
+
+function formatTimeAndDateInZone(date, tz) {
+  const safeTz = tz || 'Asia/Kolkata';
+  try {
+    const currentTimeStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: safeTz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+
+    const currentDateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: safeTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+
+    return { tz: safeTz, currentTimeStr, currentDateStr };
+  } catch {
+    return formatTimeAndDateInZone(date, 'Asia/Kolkata');
+  }
+}
 
 /**
  * Deliver a single user's scheduled briefing with distributed lock protection.
@@ -31,19 +55,18 @@ async function deliverUserBriefing(pref) {
   }
 
   try {
-    console.log(`[Briefing Job] 🚀 Sending daily briefing to Telegram user: ${telegramId}`);
+    console.log(`[Briefing Job] 🚀 Sending daily briefing to Telegram user: ${telegramId} (${pref.timezone || 'Asia/Kolkata'})`);
 
-    // Generate AI briefing and sanitize HTML for Telegram
+    // Generate AI briefing and send with 4,096-char safe HTML chunking
     const briefingContent = await generatePersonalizedBriefing(pref);
-    const sanitizedBriefing = sanitizeTelegramHtml(briefingContent);
+    await sendTelegramHtmlChunked(bot.telegram, telegramId, briefingContent);
 
-    // Send briefing message directly to user on Telegram with HTML parse mode
-    await bot.telegram
-      .sendMessage(telegramId, sanitizedBriefing, { parse_mode: 'HTML' })
-      .catch(async (err) => {
-        console.warn('[Briefing Job] HTML send warning, sending clean plain text fallback:', err.message);
-        await bot.telegram.sendMessage(telegramId, stripHtml(sanitizedBriefing));
-      });
+    // Cache delivered briefing (24h) so /exportnotion can export it with 0 extra OpenAI calls
+    await cacheSetJson(
+      CACHE_KEYS.lastBriefing(telegramId),
+      { content: briefingContent, generatedAt: new Date().toISOString() },
+      CACHE_TTL.LAST_BRIEFING
+    );
 
     // Mark sent ONLY after Telegram delivery succeeds (prevents silent loss on OpenAI/Telegram errors)
     await prisma.preference.update({
@@ -65,57 +88,69 @@ async function deliverUserBriefing(pref) {
 }
 
 /**
- * Check and send scheduled daily briefings to users using a bounded concurrency worker pool
+ * Check and send scheduled daily briefings across all active user timezones
+ * using a bounded concurrency worker pool.
  */
 export async function sendScheduledBriefings() {
-  const tz = process.env.TARGET_TIMEZONE || process.env.APP_TZ || (process.env.TZ && process.env.TZ !== 'UTC' ? process.env.TZ : 'Asia/Kolkata');
   const now = new Date();
 
-  // Format current time as zero-padded 24h HH:mm (e.g. "16:00")
-  const timeFormatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: tz,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const currentTimeStr = timeFormatter.format(now);
-
-  // Format current date as YYYY-MM-DD in target timezone (e.g. "2026-08-03")
-  const dateFormatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const currentDateStr = dateFormatter.format(now);
-
   try {
-    // 1. Query users whose briefingTime matches current HH:mm
+    // 1. Find distinct timezones among users with scheduled briefings enabled
+    const tzRows = await prisma.preference.findMany({
+      where: {
+        onboardingComplete: true,
+        briefingTime: { not: null },
+      },
+      distinct: ['timezone'],
+      select: { timezone: true },
+    });
+
+    if (tzRows.length === 0) return;
+
+    const tzMetaMap = new Map();
+    const matchConditions = [];
+
+    for (const row of tzRows) {
+      const tz = row.timezone || 'Asia/Kolkata';
+      const meta = formatTimeAndDateInZone(now, tz);
+      tzMetaMap.set(tz, meta);
+      matchConditions.push({
+        timezone: tz,
+        briefingTime: meta.currentTimeStr,
+      });
+    }
+
+    // 2. Query only users whose (timezone, briefingTime) matches right now
     const candidates = await prisma.preference.findMany({
       where: {
         onboardingComplete: true,
-        briefingTime: currentTimeStr,
+        OR: matchConditions,
       },
       include: {
         user: true,
       },
     });
 
-    // 2. Filter out users who already received a briefing today in target timezone
+    // 3. Filter out users who already received a briefing today in their own timezone
     const eligiblePreferences = candidates.filter((pref) => {
       if (!pref.lastBriefingSentDate) return true;
-      const lastSentDateStr = dateFormatter.format(new Date(pref.lastBriefingSentDate));
-      return lastSentDateStr !== currentDateStr;
+      const tz = pref.timezone || 'Asia/Kolkata';
+      const meta = tzMetaMap.get(tz) || formatTimeAndDateInZone(now, tz);
+      const lastSentMeta = formatTimeAndDateInZone(new Date(pref.lastBriefingSentDate), tz);
+      return lastSentMeta.currentDateStr !== meta.currentDateStr;
     });
 
-    // 3. Clear logging on every 1-minute tick for Render live log visibility
+    // 4. Clear logging on every 1-minute tick for Render live log visibility
+    const summaryZones = Array.from(tzMetaMap.values())
+      .map((m) => `${m.tz}=${m.currentTimeStr}`)
+      .join(', ');
     console.log(
-      `[Briefing Job] Cron tick at ${currentTimeStr} (${currentDateStr} ${tz}) | Candidates matching time: ${candidates.length} | Eligible (not sent today): ${eligiblePreferences.length}`
+      `[Briefing Job] Tick (${summaryZones}) | Candidates: ${candidates.length} | Eligible: ${eligiblePreferences.length}`
     );
 
     if (eligiblePreferences.length === 0) return;
 
-    // 4. Bounded concurrency pool with gentle pacing to respect OpenAI RPM & Telegram 30 msg/sec cap
+    // 5. Bounded concurrency pool with gentle pacing to respect OpenAI RPM & Telegram 30 msg/sec cap
     await runWithConcurrency(
       eligiblePreferences,
       config.briefingConcurrency,

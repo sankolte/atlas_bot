@@ -128,7 +128,60 @@ export function stripHtml(text) {
     .replace(/&#39;/g, "'");
 }
 
+/**
+ * Escape raw user-supplied or external text before embedding inside Telegram HTML templates.
+ * @param {string} text
+ * @returns {string}
+ */
+export function escapeHtml(text) {
+  if (text === null || text === undefined) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Split a long message into chunks safely under Telegram's 4,096-character limit,
+ * preferring paragraph (\n\n), line (\n), or space boundaries.
+ * @param {string} text
+ * @param {number} [maxLen=3900]
+ * @returns {string[]}
+ */
+export function splitTelegramMessage(text, maxLen = 3900) {
+  if (!text || typeof text !== 'string') return [''];
+  if (text.length <= maxLen) return [text];
+
+  const chunks = [];
+  let remaining = text;
+
+  while (remaining.length > maxLen) {
+    let splitAt = remaining.lastIndexOf('\n\n', maxLen);
+    if (splitAt < maxLen * 0.4) {
+      splitAt = remaining.lastIndexOf('\n', maxLen);
+    }
+    if (splitAt < maxLen * 0.4) {
+      splitAt = remaining.lastIndexOf(' ', maxLen);
+    }
+    if (splitAt <= 0) {
+      splitAt = maxLen;
+    }
+
+    chunks.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+
+  if (remaining.length > 0) {
+    chunks.push(remaining);
+  }
+
+  return chunks;
+}
+
 export default {
+  escapeHtml,
+  splitTelegramMessage,
   sanitizeTelegramHtml,
   stripHtml,
 };

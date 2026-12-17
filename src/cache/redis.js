@@ -10,6 +10,7 @@ export const CACHE_TTL = {
   CHAT_LOCK: 30,         // 30 seconds
   BRIEFING_LOCK: 300,    // 5 minutes
   RATE_LIMIT_WINDOW: 60, // 60 seconds
+  LAST_BRIEFING: 86400,  // 24 hours
 };
 
 export const CACHE_KEYS = {
@@ -20,6 +21,7 @@ export const CACHE_KEYS = {
   chatLock: (telegramId) => `atlas:lock:chat:${String(telegramId)}`,
   briefingLock: (userId) => `atlas:lock:briefing:${String(userId)}`,
   chatRateLimit: (telegramId) => `atlas:rl:chat:${String(telegramId)}`,
+  lastBriefing: (telegramId) => `atlas:last_briefing:${String(telegramId)}`,
 };
 
 // In-process fallbacks when Redis is unavailable (single-instance safety)

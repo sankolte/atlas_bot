@@ -68,6 +68,7 @@ export async function upsertPreference(telegramId, data) {
       industries: data.industries ?? undefined,
       updateTypes: data.updateTypes ?? undefined,
       briefingTime: data.briefingTime !== undefined ? data.briefingTime : undefined,
+      timezone: data.timezone ?? undefined,
       lastBriefingSentDate: resetLastSent ? null : undefined,
       onboardingComplete: data.onboardingComplete ?? true,
     },
@@ -78,6 +79,7 @@ export async function upsertPreference(telegramId, data) {
       industries: data.industries || [],
       updateTypes: data.updateTypes || [],
       briefingTime: data.briefingTime || null,
+      timezone: data.timezone || 'Asia/Kolkata',
       onboardingComplete: data.onboardingComplete ?? true,
     },
   });
@@ -88,8 +90,23 @@ export async function upsertPreference(telegramId, data) {
   return preference;
 }
 
+/**
+ * Validate and update a user's IANA timezone (e.g. "Asia/Kolkata", "America/New_York").
+ * Invalidates cached preference immediately.
+ * @param {string|number} telegramId
+ * @param {string} timezone
+ */
+export async function updateUserTimezone(telegramId, timezone) {
+  const cleanTz = String(timezone || '').trim();
+  // Validate IANA timezone via Intl API (throws RangeError if invalid)
+  new Intl.DateTimeFormat('en-US', { timeZone: cleanTz }).format(new Date());
+
+  return await upsertPreference(telegramId, { timezone: cleanTz });
+}
+
 export default {
   getUserWithPreference,
   getPreference,
   upsertPreference,
+  updateUserTimezone,
 };

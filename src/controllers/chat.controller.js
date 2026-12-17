@@ -2,7 +2,7 @@ import config from '../config/env.js';
 import { getChatResponse } from '../services/ai.service.js';
 import { saveMessage } from '../services/message.service.js';
 import { getMainMenuKeyboard } from '../bot/bot.js';
-import { sanitizeTelegramHtml, stripHtml } from '../utils/html.utils.js';
+import { withTypingIndicator, replyTelegramHtmlChunked } from '../utils/telegram.utils.js';
 import {
   CACHE_KEYS,
   CACHE_TTL,
@@ -47,30 +47,24 @@ export async function handleChatMessage(ctx) {
   }
 
   try {
-    // Show typing status in Telegram while AI processes response
-    await ctx.sendChatAction('typing').catch(() => {});
-
     // Save incoming user message turn to database (reusing userId to skip user.upsert)
     const savedUserMsg = await saveMessage(telegramId, 'user', userMessage, userId);
     const resolvedUserId = userId || savedUserMsg?.userId || null;
 
-    // Generate AI response with cached context (excluding just-saved user message to avoid duplication)
-    const aiResponse = await getChatResponse(telegramId, userMessage, {
-      userId: resolvedUserId,
-      preference,
-      excludeMessageId: savedUserMsg?.id || null,
-    });
+    // Keep Telegram typing indicator refreshed every 4s while AI generates response
+    const aiResponse = await withTypingIndicator(ctx, () =>
+      getChatResponse(telegramId, userMessage, {
+        userId: resolvedUserId,
+        preference,
+        excludeMessageId: savedUserMsg?.id || null,
+      })
+    );
 
     // Save assistant reply turn to database
     await saveMessage(telegramId, 'assistant', aiResponse, resolvedUserId);
 
-    // Reply to user on Telegram with HTML parsing and persistent menu bar
-    const sanitizedResponse = sanitizeTelegramHtml(aiResponse);
-    await ctx.replyWithHTML(sanitizedResponse, getMainMenuKeyboard()).catch(async (err) => {
-      // Fallback if HTML tag parsing fails
-      console.warn('[ChatController] HTML parsing warning, sending clean fallback:', err.message);
-      await ctx.reply(stripHtml(sanitizedResponse), getMainMenuKeyboard());
-    });
+    // Reply with automatic 4,096-char chunking, HTML tag balancing, and plain-text fallback
+    await replyTelegramHtmlChunked(ctx, aiResponse, getMainMenuKeyboard());
   } catch (error) {
     console.error('[ChatController] Error processing chat message:', error);
     await ctx.reply('⚠️ Sorry, I encountered an error answering your question. Please try again.');

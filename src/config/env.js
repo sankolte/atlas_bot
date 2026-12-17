@@ -31,6 +31,12 @@ function resolveWebhookSecret(botToken) {
   return crypto.createHash('sha256').update(`atlas_wh_${botToken}`).digest('hex').slice(0, 48);
 }
 
+function resolveEncryptionKey(botToken) {
+  const source = (process.env.ENCRYPTION_KEY && process.env.ENCRYPTION_KEY.trim())
+    || (botToken ? `atlas_enc_${botToken}` : 'atlas_default_dev_key');
+  return crypto.createHash('sha256').update(source).digest();
+}
+
 export const config = {
   botToken: process.env.BOT_TOKEN,
   databaseUrl: process.env.DATABASE_URL,
@@ -40,6 +46,7 @@ export const config = {
   newsRetentionDays: parseInt(process.env.NEWS_RETENTION_DAYS || '14', 10),
   webhookDomain: resolveWebhookDomain(),
   webhookSecret: resolveWebhookSecret(process.env.BOT_TOKEN),
+  encryptionKey: resolveEncryptionKey(process.env.BOT_TOKEN),
   chatRateLimitPerMin: parseInt(process.env.CHAT_RATE_LIMIT_PER_MIN || '15', 10),
   briefingConcurrency: parseInt(process.env.BRIEFING_CONCURRENCY || '5', 10),
   rssConcurrency: parseInt(process.env.RSS_CONCURRENCY || '5', 10),

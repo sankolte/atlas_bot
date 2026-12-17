@@ -1,6 +1,7 @@
 import { Client } from '@notionhq/client';
 import prisma from '../db/prisma.js';
 import { CACHE_KEYS, cacheDel } from '../cache/redis.js';
+import { encryptSecret, decryptSecret } from '../utils/crypto.utils.js';
 
 /**
  * Save user's Notion Integration Token & Database ID (with auto discovery)
@@ -47,7 +48,7 @@ export async function saveNotionConfig(telegramId, notionApiKey, notionDatabaseI
   await prisma.preference.update({
     where: { userId: user.id },
     data: {
-      notionApiKey,
+      notionApiKey: encryptSecret(notionApiKey),
       notionDatabaseId: targetDbId,
     },
   });
@@ -75,7 +76,8 @@ export async function pushBriefingToNotion(telegramId, title, content) {
     throw new Error('Notion integration is not configured. Please use /notion to connect your workspace.');
   }
 
-  const { notionApiKey, notionDatabaseId } = user.preference;
+  const { notionApiKey: storedApiKey, notionDatabaseId } = user.preference;
+  const notionApiKey = decryptSecret(storedApiKey);
   const notion = new Client({ auth: notionApiKey });
 
   // Clean HTML/Markdown tags for Notion plain text blocks
